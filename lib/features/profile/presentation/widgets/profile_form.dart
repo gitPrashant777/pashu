@@ -29,6 +29,7 @@ class ProfileForm extends StatefulWidget {
 class _ProfileFormState extends State<ProfileForm> {
   final _formKey = GlobalKey<FormState>();
   late TextEditingController _nameController;
+  late TextEditingController _emailController;
   late TextEditingController _addressController;
   late TextEditingController _whatsappController;
   late TextEditingController _animalCountController;
@@ -45,6 +46,7 @@ class _ProfileFormState extends State<ProfileForm> {
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.user.name);
+    _emailController = TextEditingController(text: widget.user.email ?? '');
     _addressController = TextEditingController(
       text: widget.user.profileDetails?.address,
     );
@@ -70,6 +72,7 @@ class _ProfileFormState extends State<ProfileForm> {
   @override
   void dispose() {
     _nameController.dispose();
+    _emailController.dispose();
     _addressController.dispose();
     _whatsappController.dispose();
     _animalCountController.dispose();
@@ -247,6 +250,7 @@ class _ProfileFormState extends State<ProfileForm> {
 
     final success = await authProvider.updateProfile(
       name: _nameController.text.trim(),
+      email: _emailController.text.trim(),
       profileDetails: profileDetails,
     );
 
@@ -400,6 +404,28 @@ class _ProfileFormState extends State<ProfileForm> {
               controller: _nameController,
               hint: l10n.nameHint,
               validator: (v) => v?.isEmpty ?? true ? l10n.nameRequired : null,
+            ),
+            const SizedBox(height: 18),
+
+            // Email
+            _buildLabel(l10n.email),
+            _buildTextField(
+              controller: _emailController,
+              hint: l10n.emailHint,
+              keyboardType: TextInputType.emailAddress,
+              validator: (v) {
+                final value = v?.trim() ?? '';
+                if (value.isEmpty) {
+                  return l10n.emailRequired;
+                }
+
+                final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+                if (!emailRegex.hasMatch(value)) {
+                  return l10n.invalidEmail;
+                }
+
+                return null;
+              },
             ),
             const SizedBox(height: 18),
 

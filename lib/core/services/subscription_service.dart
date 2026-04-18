@@ -32,6 +32,40 @@ class SubscriptionService {
     }
   }
 
+  Future<String> generatePayUHash({
+    required String hashName,
+    required String hashString,
+  }) async {
+    try {
+      debugPrint('Generating PayU hash for checkout callback (hashName: $hashName)...');
+      final response = await _dioClient.post(
+        ApiEndpoints.subscriptionGenerateHash,
+        data: {
+          'hashName': hashName,
+          'hashString': hashString,
+        },
+      );
+      final data = response.data as Map<String, dynamic>;
+      debugPrint('Generate hash response: $data');
+
+      final hashData = data['hash'];
+      String? hash;
+      if (hashData is Map) {
+        hash = hashData[hashName]?.toString();
+      } else {
+        hash = hashData?.toString();
+      }
+
+      if (hash == null || hash.isEmpty) {
+        throw Exception('Hash $hashName missing from generate-hash response');
+      }
+      return hash;
+    } catch (e) {
+      debugPrint('Error generating PayU hash: $e');
+      rethrow;
+    }
+  }
+
   Future<Map<String, dynamic>> getStatus() async {
     try {
       debugPrint('Fetching subscription status...');
@@ -44,28 +78,14 @@ class SubscriptionService {
     }
   }
 
-  Future<Map<String, dynamic>> forceActivate() async {
+  Future<Map<String, dynamic>> cancelSubscription() async {
     try {
-      debugPrint('Force activating current user subscription...');
-      final response = await _dioClient.put(ApiEndpoints.subscriptionForceActive);
-      debugPrint('Force activation response: ${response.data}');
+      debugPrint('Cancelling subscription...');
+      final response = await _dioClient.post(ApiEndpoints.subscriptionCancel);
+      debugPrint('Cancel response: ${response.data}');
       return response.data as Map<String, dynamic>;
     } catch (e) {
-      debugPrint('Error force activating subscription: $e');
-      rethrow;
-    }
-  }
-
-  Future<Map<String, dynamic>> forceActivateForUser(String userId) async {
-    try {
-      debugPrint('Admin force activating subscription for user: $userId');
-      final response = await _dioClient.put(
-        ApiEndpoints.adminSubscriptionForceActive(userId),
-      );
-      debugPrint('Admin force activation response: ${response.data}');
-      return response.data as Map<String, dynamic>;
-    } catch (e) {
-      debugPrint('Error admin force activating subscription: $e');
+      debugPrint('Error cancelling subscription: $e');
       rethrow;
     }
   }

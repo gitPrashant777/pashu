@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:razorpay_flutter/razorpay_flutter.dart';
 
-import '../../../../core/services/subscription_service.dart';
-import '../../../../core/services/razorpay_service.dart';
-import '../../../../core/network/dio_client.dart';
+import '../../../../core/error/app_exception.dart';
 import '../../../../core/localization/app_localizations.dart';
 import '../../../../core/localization/locale_provider.dart';
+import '../../../../core/network/dio_client.dart';
+import '../../../../core/services/payu_service.dart';
+import '../../../../core/services/subscription_service.dart';
 import '../../../../shared/widgets/whatsapp_fab.dart';
-import '../../../auth/presentation/providers/auth_provider.dart';
 import '../widgets/subscription_gate.dart';
 
 class SubscriptionScreen extends StatefulWidget {
@@ -21,18 +20,18 @@ class SubscriptionScreen extends StatefulWidget {
 class _SubscriptionScreenState extends State<SubscriptionScreen> {
   bool _loading = false;
   String? _statusMessage;
-  late RazorpayService _rzp;
-  late SubscriptionService _subscriptionService;
+  late final PayUService _payu;
+  late final SubscriptionService _subscriptionService;
 
   @override
   void initState() {
     super.initState();
     _subscriptionService = SubscriptionService(DioClient.instance);
-    _rzp = RazorpayService(
-      onSuccess: _handlePaymentSuccess,
-      onFailure: _handlePaymentFailure,
-      onExternalWallet: _handleExternalWallet,
-    );
+    _payu = PayUService(_subscriptionService)
+      ..successCallback = _handlePaymentSuccess
+      ..failureCallback = _handlePaymentFailure
+      ..cancelCallback = _handlePaymentCancel
+      ..errorCallback = _showError;
     _checkExistingStatus();
   }
 
@@ -40,9 +39,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     try {
       final res = await _subscriptionService.getStatus();
       if (res['hasSubscription'] == true) {
-        final status = res['data']['status'];
+        final data = res['data'];
+        final status = data is Map<String, dynamic> ? data['status'] : null;
         if (status == 'active' || status == 'trial') {
-          // Already subscribed — navigate away
           if (mounted) {
             Navigator.of(context).pop(true);
           }
@@ -54,54 +53,37 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Future<void> _startTrial() async {
-    setState(() => _loading = true);
-    try {
-      final res = await _subscriptionService.startTrial();
-      if (res['success'] == true) {
-        final subId = res['data']['subscriptionId'];
-        final authProvider = context.read<AuthProvider>();
-        final user = authProvider.user;
-
-        _rzp.openCheckout(
-          subscriptionId: subId,
-          userName: user?.name ?? 'User',
-          userPhone: user?.phoneNumber ?? '',
-          userEmail: '${user?.phoneNumber}@pashumitra.com',
-          isTrial: true,
-        );
-      } else {
-        _showError(res['message'] ?? 'Unable to start subscription. Please try again.');
-      }
-    } catch (e) {
-      _showError('Please check your internet connection and try again.');
-    } finally {
-      if (mounted) {
-        setState(() => _loading = false);
-      }
-    }
+    await _startCheckout(_subscriptionService.startTrial);
   }
 
   Future<void> _startSubscription() async {
+    await _startCheckout(_subscriptionService.createSubscription);
+  }
+
+  Future<void> _startCheckout(
+    Future<Map<String, dynamic>> Function() request,
+  ) async {
+    if (_loading) return;
+
     setState(() => _loading = true);
     try {
-      final res = await _subscriptionService.createSubscription();
+      final res = await request();
       if (res['success'] == true) {
-        final subId = res['data']['subscriptionId'];
-        final authProvider = context.read<AuthProvider>();
-        final user = authProvider.user;
-
-        _rzp.openCheckout(
-          subscriptionId: subId,
-          userName: user?.name ?? 'User',
-          userPhone: user?.phoneNumber ?? '',
-          userEmail: '${user?.phoneNumber}@pashumitra.com',
-          isTrial: false,
+        final payuConfig = _extractPayUConfig(res);
+        _payu.openCheckout(
+          payuConfig: payuConfig,
+          isProduction: false,
         );
       } else {
-        _showError(res['message'] ?? 'Unable to start subscription. Please try again.');
+        _showError(
+          res['message']?.toString() ??
+              'Unable to start subscription. Please try again.',
+        );
       }
+    } on AppException catch (e) {
+      _showError(e.message);
     } catch (e) {
-      _showError('Please check your internet connection and try again.');
+      _showError(e.toString());
     } finally {
       if (mounted) {
         setState(() => _loading = false);
@@ -109,27 +91,35 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     }
   }
 
-  void _handlePaymentSuccess(PaymentSuccessResponse response) async {
-    debugPrint('✅ Payment success: ${response.paymentId}');
-    
-    // Clear subscription cache to fetch fresh status
+  Map<String, dynamic> _extractPayUConfig(Map<String, dynamic> response) {
+    final data = response['data'];
+    if (data is Map<String, dynamic>) {
+      final payuConfig = data['payuConfig'];
+      if (payuConfig is Map<String, dynamic>) {
+        debugPrint('Using payuConfig from backend: $payuConfig');
+        return payuConfig;
+      }
+    }
+    throw Exception('PayU configuration missing from backend response');
+  }
+
+  void _handlePaymentSuccess(Map<dynamic, dynamic> response) async {
+    debugPrint('PayU payment success: $response');
     SubscriptionGate.clearCache();
-    
-    // Show activation dialog
+
     if (mounted) {
       showDialog(
         context: context,
         barrierDismissible: false,
         builder: (context) => _ActivationDialog(
           onComplete: () {
-            Navigator.of(context).pop(); // Close dialog
-            Navigator.of(context).pop(true); // Return to previous screen
+            Navigator.of(context).pop();
+            Navigator.of(context).pop(true);
           },
         ),
       );
     }
-    
-    // Poll status in background
+
     await _pollForActive();
   }
 
@@ -138,81 +128,58 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       await Future.delayed(const Duration(seconds: 1));
       try {
         final res = await _subscriptionService.getStatus();
-        final status = res['data']?['status'];
-        
-        debugPrint('📊 Poll attempt ${i + 1}/$retries - Status: $status');
-        
-        // Check if subscription is activated
+        final data = res['data'];
+        final status = data is Map<String, dynamic> ? data['status'] : null;
+
+        debugPrint('Poll attempt ${i + 1}/$retries - Status: $status');
+
         if (status == 'active' || status == 'trial') {
-          debugPrint('✅ Subscription activated!');
           if (mounted) {
-            // Dispose Razorpay service
-            _rzp.dispose();
-            // Pop all screens and let _AuthGate show HomeScreen
             Navigator.of(context).popUntil((route) => route.isFirst);
           }
           return;
         }
-        
-        // Accept "created" status after 5 seconds (5 attempts)
+
         if (i >= 4 && status == 'created') {
-          debugPrint('⚠️ Status is "created" after ${i + 1} attempts, accepting as success');
           if (mounted) {
-            // Dispose Razorpay service
-            _rzp.dispose();
-            // Pop all screens and let _AuthGate show HomeScreen
             Navigator.of(context).popUntil((route) => route.isFirst);
           }
           return;
         }
       } catch (e) {
-        debugPrint('❌ Error polling status (attempt ${i + 1}): $e');
-        // On error, continue polling unless it's the last attempt
-        if (i == retries - 1) {
-          debugPrint('⚠️ Max retries reached with errors, closing anyway');
-          if (mounted) {
-            // Dispose Razorpay service
-            _rzp.dispose();
-            // Pop all screens and let _AuthGate show HomeScreen
-            Navigator.of(context).popUntil((route) => route.isFirst);
-          }
+        debugPrint('Error polling status (attempt ${i + 1}): $e');
+        if (i == retries - 1 && mounted) {
+          Navigator.of(context).popUntil((route) => route.isFirst);
           return;
         }
       }
     }
-    
-    // Max retries reached - close dialog anyway
-    debugPrint('⏱️ Max retries reached, closing dialog');
+
     if (mounted) {
-      // Dispose Razorpay service
-      _rzp.dispose();
-      // Pop all screens and let _AuthGate show HomeScreen
       Navigator.of(context).popUntil((route) => route.isFirst);
     }
   }
 
-  void _handlePaymentFailure(PaymentFailureResponse response) {
-    debugPrint('❌ Payment failed: ${response.message}');
+  void _handlePaymentFailure(Map<dynamic, dynamic> response) {
+    debugPrint('PayU payment failed: $response');
     _showError('Payment processing issue. Please try again.');
   }
 
-  void _handleExternalWallet(ExternalWalletResponse response) {
-    debugPrint('💳 External wallet: ${response.walletName}');
-    _showError('External wallet selected: ${response.walletName}');
+  void _handlePaymentCancel(dynamic response) {
+    debugPrint('PayU payment cancelled: $response');
+    _showError('Payment cancelled.');
   }
 
   void _showError(String msg) {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), backgroundColor: Colors.red),
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: Colors.red,
+          behavior: SnackBarBehavior.fixed,
+        ),
       );
     }
-  }
-
-  @override
-  void dispose() {
-    _rzp.dispose();
-    super.dispose();
   }
 
   @override
@@ -226,9 +193,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           final localeProvider = context.watch<LocaleProvider>();
           final isHindi = localeProvider.locale.languageCode == 'hi';
           return WhatsAppFAB(
-            customMessage: isHindi 
-              ? 'नमस्ते, मुझे पशु मित्र पर मदद चाहिए'
-              : 'Hello, I need help from Pashu Mitra',
+            customMessage: isHindi
+                ? 'नमस्ते, मुझे पशु मित्र पर मदद चाहिए'
+                : 'Hello, I need help from Pashu Mitra',
           );
         },
       ),
@@ -246,198 +213,190 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             ? const Center(child: CircularProgressIndicator())
             : SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (_statusMessage != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.green.shade50,
-                        borderRadius: BorderRadius.circular(8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_statusMessage != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.green.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          _statusMessage!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.green.shade900),
+                        ),
                       ),
-                      child: Text(
-                        _statusMessage!,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.green.shade900),
+                      const SizedBox(height: 24),
+                    ],
+                    Card(
+                      elevation: 4,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(color: Colors.green.shade200, width: 2),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.green.shade100,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                l10n.isHindi ? 'सबसे लोकप्रिय' : 'MOST POPULAR',
+                                style: TextStyle(
+                                  color: Colors.green.shade900,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            const Text(
+                              '₹1',
+                              style: TextStyle(
+                                fontSize: 28,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF666B42),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              l10n.isHindi
+                                  ? 'ट्रायल शुरू करें, फिर PayU के माध्यम से सदस्यता जारी रहेगी'
+                                  : 'Start your trial, then continue the subscription via PayU',
+                              style: TextStyle(
+                                fontSize: 16,
+                                color: Colors.grey.shade700,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 24),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 50,
+                              child: ElevatedButton(
+                                onPressed: _loading ? null : _startTrial,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF666B42),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                child: Text(
+                                  l10n.isHindi
+                                      ? '₹1 ट्रायल शुरू करें'
+                                      : 'Start ₹1 Trial',
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     const SizedBox(height: 24),
-                  ],
-
-                  // Trial option
-                  Card(
-                    elevation: 4,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: Colors.green.shade200, width: 2),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.green.shade100,
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Text(
-                              l10n.isHindi ? 'सबसे लोकप्रिय' : 'MOST POPULAR',
-                              style: TextStyle(
-                                color: Colors.green.shade900,
+                    Card(
+                      elevation: 2,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          children: [
+                            Text(
+                              '₹999 / ${l10n.isHindi ? 'माह' : 'month'}',
+                              style: const TextStyle(
+                                fontSize: 24,
                                 fontWeight: FontWeight.bold,
-                                fontSize: 12,
+                                color: Color(0xFF666B42),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            l10n.isHindi ? '₹1 में आज़माएं' : 'Try for ₹1',
-                            style: const TextStyle(
-                              fontSize: 28,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF666B42),
+                            const SizedBox(height: 8),
+                            Text(
+                              l10n.isHindi
+                                  ? 'पूर्ण सदस्यता, PayU चेकआउट के साथ'
+                                  : 'Full subscription with PayU checkout',
+                              style: TextStyle(
+                                fontSize: 16,
+                                color: Colors.grey.shade700,
+                              ),
+                              textAlign: TextAlign.center,
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            l10n.isHindi
-                                ? '1 दिन का ट्रायल, फिर ₹999/माह'
-                                : '1-day trial, then ₹999/month',
-                            style: TextStyle(
-                              fontSize: 16,
-                              color: Colors.grey.shade700,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 24),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 50,
-                            child: ElevatedButton(
-                              onPressed: _loading ? null : _startTrial,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF666B42),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
+                            const SizedBox(height: 24),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 50,
+                              child: OutlinedButton(
+                                onPressed: _loading ? null : _startSubscription,
+                                style: OutlinedButton.styleFrom(
+                                  side: const BorderSide(
+                                    color: Color(0xFF666B42),
+                                    width: 2,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
                                 ),
-                              ),
-                              child: Text(
-                                l10n.isHindi
-                                    ? '₹1 ट्रायल शुरू करें'
-                                    : 'Start ₹1 Trial',
-                                style: const TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
+                                child: Text(
+                                  l10n.isHindi ? 'अभी सदस्यता लें' : 'Subscribe Now',
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF666B42),
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-
-                  const SizedBox(height: 24),
-
-                  // Full subscription option
-                  Card(
-                    elevation: 2,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        children: [
-                          Text(
-                            '₹999 / ${l10n.isHindi ? 'माह' : 'month'}',
-                            style: const TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF666B42),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            l10n.isHindi
-                                ? 'पूर्ण सदस्यता, वार्षिक बिलिंग'
-                                : 'Full subscription, billed annually',
-                            style: TextStyle(
-                              fontSize: 16,
-                              color: Colors.grey.shade700,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 24),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 50,
-                            child: OutlinedButton(
-                              onPressed: _loading ? null : _startSubscription,
-                              style: OutlinedButton.styleFrom(
-                                side: const BorderSide(
-                                  color: Color(0xFF666B42),
-                                  width: 2,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              child: Text(
-                                l10n.isHindi ? 'अभी सदस्यता लें' : 'Subscribe Now',
-                                style: const TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFF666B42),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+                    const SizedBox(height: 32),
+                    Text(
+                      l10n.isHindi ? 'सदस्यता के लाभ:' : 'Subscription Benefits:',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
-                  ),
-
-                  const SizedBox(height: 32),
-
-                  // Benefits section
-                  Text(
-                    l10n.isHindi ? 'सदस्यता के लाभ:' : 'Subscription Benefits:',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
+                    const SizedBox(height: 16),
+                    _buildBenefit(
+                      l10n.isHindi
+                          ? '✓ विशेषज्ञों से असीमित कॉल'
+                          : '✓ Unlimited calls with experts',
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildBenefit(
-                    l10n.isHindi
-                        ? '✓ विशेषज्ञों से असीमित कॉल'
-                        : '✓ Unlimited calls with experts',
-                  ),
-                  _buildBenefit(
-                    l10n.isHindi
-                        ? '✓ 24/7 पशु स्वास्थ्य सहायता'
-                        : '✓ 24/7 animal health support',
-                  ),
-                  _buildBenefit(
-                    l10n.isHindi
-                        ? '✓ व्यक्तिगत देखभाल सलाह'
-                        : '✓ Personalized care advice',
-                  ),
-                  _buildBenefit(
-                    l10n.isHindi
-                        ? '✓ प्रीमियम सामग्री तक पहुंच'
-                        : '✓ Access to premium content',
-                  ),
-                ],
+                    _buildBenefit(
+                      l10n.isHindi
+                          ? '✓ 24/7 पशु स्वास्थ्य सहायता'
+                          : '✓ 24/7 animal health support',
+                    ),
+                    _buildBenefit(
+                      l10n.isHindi
+                          ? '✓ व्यक्तिगत देखभाल सलाह'
+                          : '✓ Personalized care advice',
+                    ),
+                    _buildBenefit(
+                      l10n.isHindi
+                          ? '✓ प्रीमियम सामग्री तक पहुंच'
+                          : '✓ Access to premium content',
+                    ),
+                  ],
+                ),
               ),
-            ),
       ),
     );
   }
@@ -461,8 +420,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 }
 
-
-// Activation Dialog Widget
 class _ActivationDialog extends StatefulWidget {
   final VoidCallback onComplete;
 
@@ -474,8 +431,8 @@ class _ActivationDialog extends StatefulWidget {
 
 class _ActivationDialogState extends State<_ActivationDialog>
     with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _scaleAnimation;
+  late final AnimationController _controller;
+  late final Animation<double> _scaleAnimation;
   int _dots = 0;
 
   @override
@@ -490,7 +447,6 @@ class _ActivationDialogState extends State<_ActivationDialog>
       CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
     );
 
-    // Animate dots
     Future.doWhile(() async {
       await Future.delayed(const Duration(milliseconds: 500));
       if (mounted) {
@@ -518,7 +474,6 @@ class _ActivationDialogState extends State<_ActivationDialog>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Animated checkmark
             ScaleTransition(
               scale: _scaleAnimation,
               child: Container(
@@ -536,8 +491,6 @@ class _ActivationDialogState extends State<_ActivationDialog>
               ),
             ),
             const SizedBox(height: 24),
-            
-            // Title
             Text(
               l10n.isHindi ? 'भुगतान सफल!' : 'Payment Successful!',
               style: const TextStyle(
@@ -548,11 +501,8 @@ class _ActivationDialogState extends State<_ActivationDialog>
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 16),
-            
-            // Activating message with animated dots
             Text(
-              (l10n.isHindi ? 'सक्रिय हो रहा है' : 'Activating') +
-                  '.' * _dots,
+              (l10n.isHindi ? 'सक्रिय हो रहा है' : 'Activating') + '.' * _dots,
               style: const TextStyle(
                 fontSize: 16,
                 color: Colors.grey,
@@ -560,8 +510,6 @@ class _ActivationDialogState extends State<_ActivationDialog>
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
-            
-            // Progress indicator
             const SizedBox(
               width: 40,
               height: 40,
@@ -571,12 +519,8 @@ class _ActivationDialogState extends State<_ActivationDialog>
               ),
             ),
             const SizedBox(height: 16),
-            
-            // Info text
             Text(
-              l10n.isHindi
-                  ? 'कृपया प्रतीक्षा करें...'
-                  : 'Please wait...',
+              l10n.isHindi ? 'कृपया प्रतीक्षा करें...' : 'Please wait...',
               style: const TextStyle(
                 fontSize: 14,
                 color: Colors.grey,

@@ -96,6 +96,7 @@ class ProfileDetails {
 class UserModel {
   final String id;
   final String phoneNumber;
+  final String? email;
   final String? name;
   final String? profilePic;
   final String role;
@@ -105,6 +106,7 @@ class UserModel {
   const UserModel({
     required this.id,
     required this.phoneNumber,
+    this.email,
     this.name,
     this.profilePic,
     required this.role,
@@ -131,6 +133,7 @@ class UserModel {
     return UserModel(
       id: id,
       phoneNumber: phoneNumber,
+      email: json['email'] as String?,
       name: json['name'] as String?,
       profilePic: json['profilePic'] as String?,
       role: json['role'] as String? ?? 'user',
@@ -145,6 +148,7 @@ class UserModel {
   Map<String, dynamic> toJson() => {
         '_id': id,
         'phoneNumber': phoneNumber,
+        if (email != null) 'email': email,
         if (name != null) 'name': name,
         if (profilePic != null) 'profilePic': profilePic,
         'role': role,
@@ -155,6 +159,7 @@ class UserModel {
   UserModel copyWith({
     String? id,
     String? phoneNumber,
+    String? email,
     String? name,
     String? profilePic,
     String? role,
@@ -164,6 +169,7 @@ class UserModel {
       UserModel(
         id: id ?? this.id,
         phoneNumber: phoneNumber ?? this.phoneNumber,
+        email: email ?? this.email,
         name: name ?? this.name,
         profilePic: profilePic ?? this.profilePic,
         role: role ?? this.role,

@@ -35,13 +35,21 @@ class _SubscriptionCardState extends State<SubscriptionCard> {
       debugPrint('📊 Subscription data: ${res['data']}');
       
       if (mounted) {
+        final hasSubscription = res['hasSubscription'] == true;
+        final data = res['data'];
+        final status = data is Map<String, dynamic> ? data['status'] : null;
+        
+        // Treat cancelled/expired as not having active access
+        final hasActiveAccess = hasSubscription && 
+            ['active', 'trial', 'created'].contains(status);
+
         setState(() {
-          _hasSubscription = res['hasSubscription'] == true;
-          _subscriptionData = res['data'];
+          _hasSubscription = hasActiveAccess;
+          _subscriptionData = data;
           _loading = false;
         });
         
-        // Debug log the dates
+        // Debug logs...
         if (_subscriptionData != null) {
           debugPrint('📅 currentPeriodStart: ${_subscriptionData!['currentPeriodStart']}');
           debugPrint('📅 currentPeriodEnd: ${_subscriptionData!['currentPeriodEnd']}');
@@ -57,6 +65,84 @@ class _SubscriptionCardState extends State<SubscriptionCard> {
           _error = e.toString();
           _loading = false;
         });
+      }
+    }
+  }
+
+  Future<void> _showCancelConfirmation() async {
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l10n.isHindi ? 'सदस्यता रद्द करें?' : 'Cancel Subscription?'),
+        content: Text(
+          l10n.isHindi
+              ? 'क्या आप वास्तव में अपनी सदस्यता रद्द करना चाहते हैं? भविष्य के भुगतान रोक दिए जाएंगे।'
+              : 'Are you sure you want to cancel your subscription? Future recurring payments will be stopped.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(
+              l10n.isHindi ? 'नहीं' : 'No',
+              style: const TextStyle(color: Colors.grey),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              l10n.isHindi ? 'हां, रद्द करें' : 'Yes, Cancel',
+              style: const TextStyle(color: Colors.red),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      await _cancelSubscription();
+    }
+  }
+
+  Future<void> _cancelSubscription() async {
+    setState(() => _loading = true);
+    final l10n = AppLocalizations.of(context);
+    try {
+      final subscriptionService = SubscriptionService(DioClient.instance);
+      final res = await subscriptionService.cancelSubscription();
+
+      if (mounted) {
+        if (res['success'] == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                l10n.isHindi
+                    ? 'सदस्यता सफलतापूर्वक रद्द कर दी गई'
+                    : 'Subscription cancelled successfully',
+              ),
+              backgroundColor: const Color(0xFF666B42),
+            ),
+          );
+          // Refresh status
+          await _fetchSubscriptionStatus();
+        } else {
+          throw Exception(res['message'] ?? 'Failed to cancel');
+        }
+      }
+    } catch (e) {
+      debugPrint('Error cancelling subscription: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              l10n.isHindi
+                  ? 'रद्द करने में विफल। कृपया बाद में प्रयास करें।'
+                  : 'Failed to cancel. Please try again later.',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        setState(() => _loading = false);
       }
     }
   }
@@ -364,15 +450,19 @@ class _SubscriptionCardState extends State<SubscriptionCard> {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: const Color(0xFFD7E4DA),
+                color: (status == 'cancelled' || status == 'expired' || status == 'halted')
+                    ? Colors.orange.shade50
+                    : const Color(0xFFD7E4DA),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.calendar_today,
                     size: 20,
-                    color: Color(0xFF666B42),
+                    color: (status == 'cancelled' || status == 'expired' || status == 'halted')
+                        ? Colors.orange.shade900
+                        : const Color(0xFF666B42),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -384,44 +474,58 @@ class _SubscriptionCardState extends State<SubscriptionCard> {
                           : (l10n.isHindi
                               ? 'अगला भुगतान ${_formatDate(currentPeriodEnd)} को'
                               : 'Next payment on ${_formatDate(currentPeriodEnd)}'),
-                      style: const TextStyle(
-                        color: Color(0xFF666B42),
+                      style: TextStyle(
+                        color: (status == 'cancelled' || status == 'expired' || status == 'halted')
+                            ? Colors.orange.shade900
+                            : const Color(0xFF666B42),
                         fontSize: 10,
                       ),
                     ),
                   ),
-                  GestureDetector(
-                    onTap: () {
-                      // TODO: Implement cancel subscription
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            l10n.isHindi
-                                ? 'सदस्यता रद्द करने के लिए हमसे संपर्क करें'
-                                : 'Contact us to cancel subscription',
+                  if (status == 'active' || status == 'trial')
+                    GestureDetector(
+                      onTap: _showCancelConfirmation,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF666C3F),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          l10n.cancelSubscription,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                      );
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 6,
                       ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF666C3F),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        l10n.cancelSubscription,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
+                    )
+                  else
+                    GestureDetector(
+                      onTap: _navigateToSubscription,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF666B42),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          l10n.isHindi ? 'फिर से शुरू करें' : 'Resubscribe',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),

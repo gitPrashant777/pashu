@@ -397,6 +397,7 @@ class AuthProvider extends ChangeNotifier {
   // ── Update Profile ────────────────────────────────────────────────────────
   Future<bool> updateProfile({
     required String name,
+    String? email,
     required Map<String, dynamic> profileDetails,
   }) async {
     debugPrint('🔄 Starting profile update...');
@@ -411,6 +412,7 @@ class AuthProvider extends ChangeNotifier {
       debugPrint('📡 Calling API...');
       final updatedUser = await _dataSource.updateProfile(
         name: name,
+        email: email,
         profileDetails: profileDetails,
       );
       debugPrint('✅ API call successful');

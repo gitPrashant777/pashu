@@ -100,18 +100,25 @@ class AuthRemoteDataSource {
 
   Future<UserModel> updateProfile({
     required String name,
+    String? email,
     required Map<String, dynamic> profileDetails,
   }) async {
     debugPrint('Sending profile update request:');
     debugPrint('  Name: $name');
+    debugPrint('  Email: $email');
     debugPrint('  ProfileDetails: $profileDetails');
+
+    final requestBody = <String, dynamic>{
+      'name': name,
+      'profileDetails': profileDetails,
+    };
+    if (email != null && email.trim().isNotEmpty) {
+      requestBody['email'] = email.trim();
+    }
 
     final response = await _dioClient.put(
       ApiEndpoints.profile,
-      data: {
-        'name': name,
-        'profileDetails': profileDetails,
-      },
+      data: requestBody,
     );
 
     debugPrint('Received profile update response:');

@@ -12,7 +12,7 @@ class RemoteConfigService {
   bool _initialized = false;
 
   // Default values
-  static const String _defaultBaseUrl = 'http://13.222.160.206:1234/';
+  static const String _defaultBaseUrl = 'https://h7mjm6qt-5000.inc1.devtunnels.ms/';
   static const String _defaultAppUrl =
       'https://drive.google.com/file/d/1PpHB8_I07gNTKj-j0DII9JEJ5lThZ-a4/view?usp=drive_link';
 
@@ -95,8 +95,13 @@ class RemoteConfigService {
       return _defaultBaseUrl;
     }
 
-    final url = _remoteConfig!.getString(_baseUrlKey);
-    return url.isNotEmpty ? url : _defaultBaseUrl;
+    final remoteUrl = _remoteConfig!.getString(_baseUrlKey);
+    if (remoteUrl.isNotEmpty && remoteUrl != _defaultBaseUrl) {
+      debugPrint(
+        'Ignoring Remote Config base_url override and forcing tunnel: $remoteUrl',
+      );
+    }
+    return _defaultBaseUrl;
   }
 
   /// Get app URL for sharing

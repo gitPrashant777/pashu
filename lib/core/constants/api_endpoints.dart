@@ -2,7 +2,7 @@ class ApiEndpoints {
   ApiEndpoints._();
 
   // API host is controlled here for the whole app.
-  static const String baseUrl = 'http://13.222.160.206:1234/';
+  static const String baseUrl = 'https://h7mjm6qt-5000.inc1.devtunnels.ms';
 
   // Auth
   static const String sendOtp = '/api/auth/send-otp'; // Dev/test only
@@ -40,11 +40,10 @@ class ApiEndpoints {
   // Subscriptions
   static const String subscriptionTrial = '/api/subscriptions/trial';
   static const String subscriptionSubscribe = '/api/subscriptions/subscribe';
+  static const String subscriptionGenerateHash =
+      '/api/subscriptions/generate-hash';
   static const String subscriptionStatus = '/api/subscriptions/status';
-  static const String subscriptionForceActive =
-      '/api/subscriptions/force-active';
-  static String adminSubscriptionForceActive(String id) =>
-      '/api/subscriptions/admin/$id/force-active';
+  static const String subscriptionCancel = '/api/subscriptions/cancel';
 
   // App Version & Settings
   static const String versionCheck = '/api/settings/version-check';

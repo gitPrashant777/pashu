@@ -33,14 +33,10 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   void _navigateToAuthGate() {
-    // Safety timeout - if auth is still loading after 15 seconds, 
-    // force it to unauthenticated so app can proceed
+    // Safety timeout
     final authProvider = Provider.of<AuthProvider>(context, listen: false);
     if (authProvider.status == 'loading') {
-      debugPrint('⚠️ Forcing auth status to unauthenticated due to timeout');
-      // We can't directly set _status since it's private
-      // But the init() method should complete eventually
-      // Just log and wait - the app should recover
+      debugPrint('⚠️ Splash timeout - Auth still loading');
     }
   }
 
@@ -72,10 +68,7 @@ class _SplashScreenState extends State<SplashScreen> {
   Future<void> _preloadBookings() async {
     try {
       final authProvider = context.read<AuthProvider>();
-      if (!authProvider.isAuthenticated) {
-        debugPrint('⚠️ Skipping bookings preload until authentication completes');
-        return;
-      }
+      if (!authProvider.isAuthenticated) return;
 
       final provider = context.read<BookingsProvider>();
       provider.loadBookedFromCacheSync();
@@ -108,7 +101,7 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF666B42),
+      backgroundColor: Colors.white,
       body: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -118,17 +111,22 @@ class _SplashScreenState extends State<SplashScreen> {
               width: 150,
               height: 150,
               fit: BoxFit.contain,
+              errorBuilder: (context, error, stackTrace) => const Icon(
+                Icons.pets,
+                size: 80,
+                color: Color(0xFF666B42),
+              ),
             ),
             const SizedBox(height: 48),
             const CircularProgressIndicator(
-              color: Colors.white,
+              color: Color(0xFF666B42),
               strokeWidth: 3,
             ),
             const SizedBox(height: 24),
             const Text(
               'Loading...',
               style: TextStyle(
-                color: Colors.white,
+                color: Color(0xFF666B42),
                 fontSize: 16,
                 fontWeight: FontWeight.w500,
               ),

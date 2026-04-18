@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -52,25 +53,54 @@ class StorageService {
 
   // ── Token Management ──────────────────────────────────────────────────────
   Future<void> saveToken(String token) async {
-    await _secureStorage.write(key: _tokenKey, value: token);
+    // Attempt secure storage first, but don't block
+    _secureStorage.write(key: _tokenKey, value: token).timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () => debugPrint('⚠️ Secure storage write timed out'),
+    ).catchError((e) => debugPrint('⚠️ Secure storage write failed: $e'));
+
+    // ALWAYS save to prefs as a reliable non-blocking fallback
+    await _prefs.setString('fallback_$_tokenKey', token);
     await _saveLoginTimestamp();
   }
 
   Future<String?> getToken() async {
-    return _secureStorage.read(key: _tokenKey);
+    try {
+      // 1. Try secure storage with a super short timeout
+      final secureToken = await _secureStorage.read(key: _tokenKey).timeout(
+        const Duration(milliseconds: 300),
+      );
+      if (secureToken != null) return secureToken;
+    } catch (e) {
+      debugPrint('⚠️ Secure storage read failed or timed out, using fallback');
+    }
+
+    // 2. Fallback to prefs if secure storage hangs/fails
+    return _prefs.getString('fallback_$_tokenKey');
   }
 
   Future<void> deleteToken() async {
-    await _secureStorage.delete(key: _tokenKey);
-    await _secureStorage.delete(key: _refreshTokenKey);
+    _secureStorage.delete(key: _tokenKey).timeout(const Duration(milliseconds: 500)).catchError((_) => null);
+    _secureStorage.delete(key: _refreshTokenKey).timeout(const Duration(milliseconds: 500)).catchError((_) => null);
+    await _prefs.remove('fallback_$_tokenKey');
+    await _prefs.remove('fallback_$_refreshTokenKey');
   }
 
   Future<void> saveRefreshToken(String refreshToken) async {
-    await _secureStorage.write(key: _refreshTokenKey, value: refreshToken);
+    _secureStorage.write(key: _refreshTokenKey, value: refreshToken).timeout(
+      const Duration(milliseconds: 500),
+    ).catchError((_) => null);
+    await _prefs.setString('fallback_$_refreshTokenKey', refreshToken);
   }
 
   Future<String?> getRefreshToken() async {
-    return _secureStorage.read(key: _refreshTokenKey);
+    try {
+      final secureToken = await _secureStorage.read(key: _refreshTokenKey).timeout(
+        const Duration(milliseconds: 300),
+      );
+      if (secureToken != null) return secureToken;
+    } catch (_) {}
+    return _prefs.getString('fallback_$_refreshTokenKey');
   }
 
   // ── User Data ─────────────────────────────────────────────────────────────

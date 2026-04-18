@@ -7,6 +7,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/constants/api_endpoints.dart';
 import '../../../../core/localization/app_localizations.dart';
 import '../../../../core/localization/locale_provider.dart';
+import '../../../../core/network/dio_client.dart';
+import '../../../../core/services/subscription_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../debug/presentation/screens/remote_config_debug_screen.dart';
 
@@ -29,6 +31,12 @@ class ProfileMenuItems extends StatelessWidget {
             icon: Icons.people_outline,
             title: l10n.tellFriends,
             onTap: () => _shareAppLink(context),
+          ),
+          const SizedBox(height: 8),
+          _buildMenuItem(
+            icon: Icons.cancel_outlined,
+            title: l10n.isHindi ? 'प्लान रद्द करें' : 'Cancel Plan',
+            onTap: () => _showCancelDialog(context),
           ),
           const SizedBox(height: 8),
           _buildMenuItem(
@@ -157,6 +165,93 @@ class ProfileMenuItems extends StatelessWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(l10n.errorOpeningWhatsApp),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showCancelDialog(BuildContext context) async {
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l10n.isHindi ? 'प्लान रद्द करें?' : 'Cancel Plan?'),
+        content: Text(
+          l10n.isHindi
+              ? 'क्या आप वास्तव में अपना प्लान रद्द करना चाहते हैं? भविष्य के भुगतान रोक दिए जाएंगे।'
+              : 'Are you sure you want to cancel your plan? Future recurring payments will be stopped.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(
+              l10n.isHindi ? 'नहीं' : 'No',
+              style: const TextStyle(color: Colors.grey),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              l10n.isHindi ? 'हां, रद्द करें' : 'Yes, Cancel',
+              style: const TextStyle(color: Colors.red),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && context.mounted) {
+      await _cancelSubscription(context);
+    }
+  }
+
+  Future<void> _cancelSubscription(BuildContext context) async {
+    final l10n = AppLocalizations.of(context);
+    
+    // Show loading
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => const Center(
+        child: CircularProgressIndicator(color: Color(0xFF666B42)),
+      ),
+    );
+
+    try {
+      final subscriptionService = SubscriptionService(DioClient.instance);
+      final res = await subscriptionService.cancelSubscription();
+
+      if (context.mounted) {
+        Navigator.pop(context); // Close loading
+
+        if (res['success'] == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                l10n.isHindi
+                    ? 'प्लान सफलतापूर्वक रद्द कर दिया गया'
+                    : 'Plan cancelled successfully',
+              ),
+              backgroundColor: const Color(0xFF666B42),
+            ),
+          );
+        } else {
+          throw Exception(res['message'] ?? 'Failed to cancel');
+        }
+      }
+    } catch (e) {
+      debugPrint('Error cancelling plan: $e');
+      if (context.mounted) {
+        Navigator.pop(context); // Close loading
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              l10n.isHindi
+                  ? 'रद्द करने में विफल। कृपया बाद में प्रयास करें।'
+                  : 'Failed to cancel. Please try again later.',
+            ),
             backgroundColor: Colors.red,
           ),
         );

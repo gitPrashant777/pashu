@@ -669,6 +669,12 @@ class AppLocalizations {
   String get unableToBookCall => isHindi
       ? 'कॉल बुक करने में असमर्थ। कृपया दोबारा कोशिश करें।'
       : 'Unable to book call. Please try again.';
+  String get email => isHindi ? 'ईमेल' : 'Email';
+  String get emailHint => isHindi ? 'अपना ईमेल लिखें' : 'Enter your email';
+  String get emailRequired => isHindi ? 'ईमेल आवश्यक है' : 'Email required';
+  String get invalidEmail => isHindi
+      ? 'कृपया सही ईमेल दर्ज करें'
+      : 'Please enter a valid email';
 }
 
 class _AppLocalizationsDelegate

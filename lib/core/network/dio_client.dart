@@ -1,7 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../constants/api_endpoints.dart';
-import '../services/remote_config_service.dart';
 import '../storage/storage_service.dart';
 import 'interceptors/auth_interceptor.dart';
 import 'interceptors/error_interceptor.dart';
@@ -18,13 +17,15 @@ class DioClient {
   Dio get dio => _dio;
 
   void init(StorageService storageService) {
-    final configuredBaseUrl = RemoteConfigService.instance.baseUrl;
+    // Always use ApiEndpoints.baseUrl as the single source of truth.
+    // Firebase Remote Config is NOT used here — it may contain stale/wrong
+    // URLs from previous deployments and introduces async timing issues.
+    const baseUrl = ApiEndpoints.baseUrl;
+    debugPrint('🌐 DioClient base URL: $baseUrl');
 
     _dio = Dio(
       BaseOptions(
-        baseUrl: configuredBaseUrl.isNotEmpty
-            ? configuredBaseUrl
-            : ApiEndpoints.baseUrl,
+        baseUrl: baseUrl,
         connectTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 15),
         sendTimeout: const Duration(seconds: 15),

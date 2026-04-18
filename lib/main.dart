@@ -44,78 +44,65 @@ final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  debugPrint('Background message: ${message.notification?.title}');
+  if (Firebase.apps.isEmpty) {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  }
 }
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  debugPrint('Starting app bootstrap...');
-
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.dark,
-      statusBarBrightness: Brightness.light,
-    ),
-  );
-
-  await SystemChrome.setPreferredOrientations([
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
-  ]);
-
-  const secureStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-  );
-  final storageService = StorageService(secureStorage);
-
   try {
-    debugPrint('🔥 Initializing Firebase...');
-    await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    ).timeout(const Duration(seconds: 10));
-    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
-    debugPrint('✅ Firebase initialized successfully');
-  } catch (e) {
-    debugPrint('❌ Firebase init timeout or failed: $e');
-  }
+    WidgetsFlutterBinding.ensureInitialized();
+    debugPrint('🚀 Starting Pashu Mitra...');
 
-  try {
-    await RemoteConfigService.instance.initialize().timeout(
-      const Duration(seconds: 8),
+    // 1. Theme configuration
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+      ),
     );
-    debugPrint('✅ Remote Config initialized successfully');
-    debugPrint('📡 Base URL: ${RemoteConfigService.instance.baseUrl}');
-  } catch (e) {
-    debugPrint('❌ Remote Config init timeout or failed: $e');
+
+    // 2. Critical Storage Init (Hardened against deadlocks)
+    const secureStorage = FlutterSecureStorage();
+    final storageService = StorageService(secureStorage);
+    
+    // We MUST await this so _prefs is available for providers
+    // But it's now safe because we timeout all native calls inside it
+    await storageService.init().timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => debugPrint('⚠️ Storage init took too long, proceeding anyway'),
+    );
+    debugPrint('🚀 Storage Service ready');
+
+    // 3. Network Setup
+    DioClient.instance.init(storageService);
+
+    // 4. Background Services (Non-blocking)
+    _startBackgroundServices();
+
+    // 5. Final App Launch
+    runApp(PashuMitraApp(storageService: storageService));
+    
+  } catch (e, stack) {
+    debugPrint('❌ CRITICAL BOOT ERROR: $e\n$stack');
   }
-
-  try {
-    await storageService.init().timeout(const Duration(seconds: 5));
-    debugPrint('Storage initialized successfully');
-  } catch (e) {
-    debugPrint('Storage init timeout or failed: $e');
-  }
-
-  DioClient.instance.init(storageService);
-
-  runApp(PashuMitraApp(storageService: storageService));
-
-  _initializeBackgroundServices();
 }
 
-Future<void> _initializeBackgroundServices() async {
-  debugPrint('Starting background service initialization...');
-
-  try {
-    await NotificationService.instance.initialize().timeout(
-      const Duration(seconds: 8),
-    );
-    debugPrint('Notification service initialized successfully');
-  } catch (e) {
-    debugPrint('Notification init timeout or failed: $e');
-  }
+void _startBackgroundServices() {
+  Future.microtask(() async {
+    try {
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+        FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+      }
+      RemoteConfigService.instance.initialize();
+      NotificationService.instance.initialize();
+    } catch (e) {
+      debugPrint('⚠️ Non-critical bg init failed: $e');
+    }
+  });
 }
 
 class PashuMitraApp extends StatelessWidget {
@@ -127,15 +114,9 @@ class PashuMitraApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider<LocaleProvider>(
-          create: (_) => LocaleProvider(storageService),
-        ),
-        ChangeNotifierProvider<RemoteConfigProvider>(
-          create: (_) => RemoteConfigProvider(),
-        ),
-        ChangeNotifierProvider<SettingsProvider>(
-          create: (_) => SettingsProvider(),
-        ),
+        ChangeNotifierProvider<LocaleProvider>(create: (_) => LocaleProvider(storageService)),
+        ChangeNotifierProvider<RemoteConfigProvider>(create: (_) => RemoteConfigProvider()),
+        ChangeNotifierProvider<SettingsProvider>(create: (_) => SettingsProvider()),
         ChangeNotifierProvider<AuthProvider>(
           create: (_) => AuthProvider(
             AuthRemoteDataSource(DioClient.instance),
@@ -180,9 +161,7 @@ class PashuMitraApp extends StatelessWidget {
             MilkRemoteDataSource(DioClient.instance.dio),
           ),
         ),
-        Provider<ConnectivityService>(
-          create: (_) => ConnectivityService(),
-        ),
+        Provider<ConnectivityService>(create: (_) => ConnectivityService()),
         Provider<StorageService>.value(value: storageService),
       ],
       child: const _AppView(),
@@ -211,8 +190,7 @@ class _AppView extends StatelessWidget {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
-          navigatorKey: navigatorKey,
-          home: const _AuthGate(),
+          home: _AuthGate(),
           onGenerateRoute: AppRouter.generateRoute,
         ),
       ),
@@ -238,4 +216,3 @@ class _AuthGate extends StatelessWidget {
     return const HomeScreen();
   }
 }
-
