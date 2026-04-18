@@ -46,17 +46,20 @@ class SubscriptionService {
         },
       );
       final data = response.data as Map<String, dynamic>;
-      debugPrint('Generate hash response: $data');
+      debugPrint('🟢 [Backend Hash Response] Raw Data: $data');
 
       final hashData = data['hash'];
       String? hash;
       if (hashData is Map) {
         hash = hashData[hashName]?.toString();
+        debugPrint('🟢 [Backend Hash Response] Extracted from Map under key $hashName: $hash');
       } else {
         hash = hashData?.toString();
+        debugPrint('🟢 [Backend Hash Response] Extracted as String: $hash');
       }
 
       if (hash == null || hash.isEmpty) {
+        debugPrint('❌ [Backend Hash Error] Hash $hashName is null or empty in response');
         throw Exception('Hash $hashName missing from generate-hash response');
       }
       return hash;
